@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amsterdam in 3D</title>
+<link href="https://cdn.jsdelivr.net/npm/cesium@1.125.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<script>window.CESIUM_BASE_URL='https://cdn.jsdelivr.net/npm/cesium@1.125.0/Build/Cesium/';</script>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.125.0/Build/Cesium/Cesium.js"></script>
+<style>
+  html,body,#kaart{margin:0;height:100%;background:#000;font-family:system-ui,sans-serif}
+  #status{position:absolute;z-index:2;left:16px;top:16px;background:#fff;color:#111;padding:10px 14px;border-radius:6px}
+  #knop{-webkit-user-select:none;user-select:none;touch-action:manipulation}
+  .opname #status,.opname #knop{display:none}
+  #knop{position:absolute;z-index:2;left:50%;bottom:60px;transform:translateX(-50%);padding:14px 28px;border:0;border-radius:8px;background:#fff;color:#111;font-size:18px}
+</style>
+</head>
+<body>
+<div id="kaart"></div>
+<div id="status">Laden… (versie 3)</div>
+<button id="knop" type="button" onclick="start()">Start vlucht</button>
+<script>
+function start(){
+  if (window.vlieg) return window.vlieg();
+  document.getElementById('status').textContent = 'De knop werkt, maar de kaart is niet goed gestart (versie 3).';
+}
+</script>
+<script>
+const status = t => document.getElementById('status').textContent = t;
+addEventListener('error', e => status('Fout: ' + e.message));
+if (!window.Cesium) status('CesiumJS is niet geladen. Controleer je internetverbinding.');
+
+const C = Cesium;
+const viewer = new C.Viewer('kaart', {
+  baseLayer:false, animation:false, timeline:false, geocoder:false, homeButton:false,
+  sceneModePicker:false, baseLayerPicker:false, navigationHelpButton:false,
+  fullscreenButton:false, infoBox:false, selectionIndicator:false
+});
+const lagen = viewer.imageryLayers;
+lagen.addImageryProvider(new C.UrlTemplateImageryProvider({
+  url:'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg',
+  maximumLevel:14, credit:'Sentinel-2 cloudless 2020 by EOX (CC BY-NC-SA 4.0)'
+}));
+lagen.add(new C.ImageryLayer(new C.UrlTemplateImageryProvider({
+  url:'https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg',
+  maximumLevel:19, rectangle:C.Rectangle.fromDegrees(3.2,50.7,7.3,53.6),
+  credit:'Luchtfoto PDOK / Beeldmateriaal (CC BY 4.0)'
+}), {minimumTerrainLevel:11}));
+viewer.scene.globe.maximumScreenSpaceError = 1.5;
+
+// Muren krijgen baksteentinten, daken donkere pannen, met een vaste middagzon
+const kleuren = new C.CustomShader({
+  lightingModel: C.LightingModel.UNLIT,
+  fragmentShaderText: `
+    void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+      vec3 p = fsInput.attributes.positionEC;
+      vec3 n = normalize(cross(dFdx(p), dFdy(p)));
+      vec3 wc = fsInput.attributes.positionWC;
+      vec3 up = normalize((czm_view * vec4(wc, 0.0)).xyz);
+      vec3 oost = normalize((czm_view * vec4(-wc.y, wc.x, 0.0, 0.0)).xyz);
+      vec3 zon = normalize(up * 0.7 - oost * 0.45 + cross(oost, up) * 0.55);
+      float plat = abs(dot(n, up));
+      vec3 muur = vec3(0.36, 0.17, 0.11);
+      vec3 pannen = vec3(0.22, 0.09, 0.06);
+      vec3 bitumen = vec3(0.20, 0.20, 0.21);
+      vec3 kleur = plat < 0.3 ? muur : (plat > 0.97 ? bitumen : pannen);
+      material.diffuse = kleur * (0.55 + 0.9 * max(dot(n, zon), 0.0));
+    }`
+});
+
+const lon = 4.9000, lat = 52.3776;
+const GEOIDE = 43; // NAP ligt hier ongeveer 43 m boven de ellipsoïde van Cesium
+
+const laad = host => C.Cesium3DTileset.fromUrl(host + '/v20250903/cesium3dtiles/lod22/tileset.json',
+  {maximumScreenSpaceError: innerWidth < 700 ? 24 : 8});
+laad('https://data.3dbag.nl')
+.catch(() => laad('https://3dbag.fsn1.your-objectstorage.com'))
+.then(gebouwen => {
+  const omhoog = C.Ellipsoid.WGS84.geodeticSurfaceNormal(C.Cartesian3.fromDegrees(lon,lat));
+  gebouwen.modelMatrix = C.Matrix4.fromTranslation(
+    C.Cartesian3.multiplyByScalar(omhoog, -GEOIDE, new C.Cartesian3()));
+  gebouwen.customShader = kleuren;
+  viewer.scene.primitives.add(gebouwen);
+  status('Klaar. Tik op Start vlucht. (versie 3)');
+})
+.catch(e => status('Gebouwen laden mislukt: ' + (e.message || (e.statusCode ? 'serverfout ' + e.statusCode : 'de server is niet bereikbaar of blokkeert dit bestand'))));
+
+const zacht = t => t*t*(3-2*t);
+const fase = (t,a,b) => zacht(Math.min(1, Math.max(0,(t-a)/(b-a))));
+const R0 = 15e6, R1 = 1100, DUUR = 20000, DRAAI = 12000;
+
+function beeld(ms){
+  const t = Math.min(1, ms/DUUR);
+  const afstand = R0 * Math.pow(R1/R0, zacht(t));
+  const w = (R0-afstand)/(R0-R1);
+  const doel = C.Cartesian3.fromDegrees(15+(lon-15)*w, 30+(lat-30)*w, 15*w);
+  const richting = 180*fase(t,0.5,1) - 45*fase(ms,DUUR,DUUR+DRAAI);
+  const kijkhoek = -90 + 77*fase(t,0.65,1);
+  viewer.camera.lookAt(doel, new C.HeadingPitchRange(
+    C.Math.toRadians(richting), C.Math.toRadians(kijkhoek), afstand));
+  viewer.camera.lookAtTransform(C.Matrix4.IDENTITY);
+}
+beeld(0);
+
+let anim;
+function vlieg(){
+  cancelAnimationFrame(anim);
+  document.body.classList.add('opname');
+  let t0;
+  const stap = nu => {
+    t0 ??= nu;
+    beeld(nu-t0);
+    if (nu-t0 < DUUR+DRAAI) anim = requestAnimationFrame(stap);
+    else document.body.classList.remove('opname');
+  };
+  anim = requestAnimationFrame(stap);
+}
+window.vlieg = vlieg;
+addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); vlieg(); } });
+</script>
+</body>
+</html>
